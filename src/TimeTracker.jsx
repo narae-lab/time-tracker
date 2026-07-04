@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { ChevronLeft, ChevronRight, Plus, X, BarChart3, CalendarDays, StickyNote } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, X, BarChart3, CalendarDays, StickyNote, Star } from "lucide-react";
 import { supabase } from "./supabaseClient";
 
 const CATEGORIES = [
@@ -19,7 +19,6 @@ function pad(n) {
   return String(n).padStart(2, "0");
 }
 
-// 슬롯 인덱스(0~39) → "HH:MM" (04:00부터 시작)
 function slotLabel(i) {
   const totalMin = START_HOUR * 60 + i * 30;
   const h = Math.floor(totalMin / 60);
@@ -27,11 +26,8 @@ function slotLabel(i) {
   return `${pad(h)}:${m}`;
 }
 
-// ── 한국시간(KST, UTC+9) 고정 처리 ──
-// 기기 시간대와 무관하게 항상 KST 기준으로 "오늘"을 계산한다.
+// ── 한국시간(KST, UTC+9) 고정 ──
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-
-// 현재 시각을 KST 기준 Date로 반환 (내부 필드가 KST 벽시계값을 가리키도록 shift)
 function nowKST() {
   const now = new Date();
   return new Date(now.getTime() + now.getTimezoneOffset() * 60 * 1000 + KST_OFFSET_MS);
@@ -44,7 +40,7 @@ function toDateStr(d) {
 // 주간 시작: 일요일 시작 ~ 토요일 끝
 function getWeekStart(d) {
   const dt = new Date(d);
-  const day = dt.getDay(); // 0=일요일
+  const day = dt.getDay();
   dt.setDate(dt.getDate() - day);
   dt.setHours(0, 0, 0, 0);
   return dt;
@@ -80,7 +76,13 @@ export default function TimeTracker({ userId }) {
   const [weekStats, setWeekStats] = useState(null);
   const [weekStatsLoading, setWeekStatsLoading] = useState(false);
   const [saveError, setSaveError] = useState(false);
-  const [openNote, setOpenNote] = useState(null); // 펼쳐진 메모 슬롯 인덱스
+  const [openNote, setOpenNote] = useState(null);
+
+  // 하루 마무리 항목
+  const [satisfaction, setSatisfaction] = useState(0);
+  const [review, setReview] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [application, setApplication] = useState("");
 
   const dateStr = toDateStr(currentDate);
   const weekStart = getWeekStart(currentDate);
@@ -110,7 +112,7 @@ export default function TimeTracker({ userId }) {
       const [dayRes, weekRes] = await Promise.all([
         supabase
           .from("time_tracker_days")
-          .select("slots, habit_checks")
+          .select("slots, habit_checks, satisfaction, review, feedback, application")
           .eq("user_id", userId)
           .eq("date", dateStr)
           .maybeSingle(),
@@ -122,7 +124,6 @@ export default function TimeTracker({ userId }) {
           .maybeSingle(),
       ]);
       if (!active) return;
-      // 저장된 슬롯이 40칸이면 사용, 아니면 빈 슬롯(구버전 48칸 데이터는 앞부분만 잘려 무시됨)
       let loadedSlots = emptySlots();
       if (dayRes.data?.slots?.length === SLOT_COUNT) {
         loadedSlots = dayRes.data.slots.map((s) => ({
@@ -133,6 +134,10 @@ export default function TimeTracker({ userId }) {
       }
       setSlots(loadedSlots);
       setHabitChecks(dayRes.data?.habit_checks || {});
+      setSatisfaction(dayRes.data?.satisfaction || 0);
+      setReview(dayRes.data?.review || "");
+      setFeedback(dayRes.data?.feedback || "");
+      setApplication(dayRes.data?.application || "");
       setWeekGoals(Array.isArray(weekRes.data?.goals) ? weekRes.data.goals : ["", "", ""]);
       setLoading(false);
       loadedRef.current = true;
@@ -148,12 +153,21 @@ export default function TimeTracker({ userId }) {
     if (dayTimer.current) clearTimeout(dayTimer.current);
     dayTimer.current = setTimeout(async () => {
       const { error } = await supabase.from("time_tracker_days").upsert(
-        { user_id: userId, date: dateStr, slots, habit_checks: habitChecks },
+        {
+          user_id: userId,
+          date: dateStr,
+          slots,
+          habit_checks: habitChecks,
+          satisfaction: satisfaction || null,
+          review,
+          feedback,
+          application,
+        },
         { onConflict: "user_id,date" }
       );
       setSaveError(!!error);
     }, 500);
-  }, [slots, habitChecks]);
+  }, [slots, habitChecks, satisfaction, review, feedback, application]);
 
   const weekTimer = useRef(null);
   useEffect(() => {
@@ -263,13 +277,217 @@ export default function TimeTracker({ userId }) {
   }, [view, weekStartStr]);
 
   const maxCatMinutes = weekStats ? Math.max(1, ...Object.values(weekStats.totals)) : 1;
-
   const todayStr = toDateStr(nowKST());
+
+  // ── 재사용 컴포넌트 ──
+  const GoalsBlock = (
+    <div className="bg-white rounded-xl border border-gray-200 p-3">
+      <div className="text-xs font-semibold text-gray-500 mb-2">
+        이번 주 목표 <span className="text-gray-400">({formatWeekRange(weekStart)})</span>
+      </div>
+      {weekGoals.map((g, i) => (
+        <input
+          key={i}
+          value={g}
+          onChange={(e) => {
+            const next = weekGoals.slice();
+            next[i] = e.target.value;
+            setWeekGoals(next);
+          }}
+          placeholder={`목표 ${["①", "②", "③"][i]}`}
+          className="w-full text-sm border-b border-gray-100 py-1 mb-1 outline-none focus:border-gray-400"
+        />
+      ))}
+    </div>
+  );
+
+  const HabitsBlock = (
+    <div className="bg-white rounded-xl border border-gray-200 p-3">
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-xs font-semibold text-gray-500">오늘의 습관</div>
+        <div className="text-sm font-bold text-gray-800">
+          달성도 {achievementPct}%
+          <span className="text-gray-400 font-normal"> ({achievedCount}/{habits.length})</span>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2 mb-2">
+        {habits.map((h) => {
+          const checked = !!habitChecks[h.id];
+          return (
+            <div
+              key={h.id}
+              className={`flex items-center gap-1 px-2 py-1 rounded-full text-xs border cursor-pointer ${
+                checked ? "bg-gray-800 text-white border-gray-800" : "bg-gray-50 text-gray-600 border-gray-300"
+              }`}
+              onClick={() => toggleHabit(h.id)}
+            >
+              {h.name}
+              <X
+                size={12}
+                className={checked ? "text-gray-300" : "text-gray-400"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeHabit(h.id);
+                }}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex gap-1">
+        <input
+          value={newHabitName}
+          onChange={(e) => setNewHabitName(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && addHabit()}
+          placeholder="습관 추가 (예: 운동)"
+          className="flex-1 text-xs border border-gray-200 rounded-lg px-2 py-1 outline-none"
+        />
+        <button onClick={addHabit} className="bg-gray-800 text-white rounded-lg px-2">
+          <Plus size={14} />
+        </button>
+      </div>
+    </div>
+  );
+
+  const SummaryBlock = (
+    <div className="bg-white rounded-xl border border-gray-200 p-3">
+      <div className="text-xs font-semibold text-gray-500 mb-2">
+        오늘 기록 {(trackedSlots * 0.5).toFixed(1)}시간 / 20시간
+      </div>
+      <div className="space-y-1">
+        {CATEGORIES.map((c) => {
+          const min = dayCategoryMinutes[c.id];
+          const pct = Math.min(100, (min / (SLOT_COUNT * 30)) * 100);
+          return (
+            <div key={c.id} className="flex items-center gap-2">
+              <div className="w-16 text-xs text-gray-600 shrink-0">{c.id}</div>
+              <div className="flex-1 bg-gray-100 rounded h-2 overflow-hidden">
+                <div className="h-2" style={{ width: `${pct}%`, backgroundColor: c.color }} />
+              </div>
+              <div className="w-10 text-xs text-gray-500 text-right shrink-0">{(min / 60).toFixed(1)}h</div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const WrapUpBlock = (
+    <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-3">
+      <div className="text-xs font-semibold text-gray-500">하루 마무리</div>
+      <div className="flex items-center gap-2">
+        <div className="text-xs text-gray-600 w-12">만족도</div>
+        <div className="flex gap-1">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button key={n} onClick={() => setSatisfaction(n === satisfaction ? 0 : n)}>
+              <Star
+                size={20}
+                className={n <= satisfaction ? "text-yellow-400" : "text-gray-200"}
+                fill={n <= satisfaction ? "#facc15" : "none"}
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="text-xs text-gray-600 mb-1">후기</div>
+        <textarea
+          value={review}
+          onChange={(e) => setReview(e.target.value)}
+          rows={2}
+          placeholder="오늘 하루 간단 소감"
+          className="w-full text-sm border border-gray-200 rounded-lg px-2 py-1 outline-none resize-y"
+        />
+      </div>
+      <div>
+        <div className="text-xs text-gray-600 mb-1">배운 것</div>
+        <textarea
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+          rows={2}
+          placeholder="오늘 배우거나 깨달은 점"
+          className="w-full text-sm border border-gray-200 rounded-lg px-2 py-1 outline-none resize-y"
+        />
+      </div>
+      <div>
+        <div className="text-xs text-gray-600 mb-1">적용할 것</div>
+        <textarea
+          value={application}
+          onChange={(e) => setApplication(e.target.value)}
+          rows={2}
+          placeholder="앞으로 어떻게 적용할지"
+          className="w-full text-sm border border-gray-200 rounded-lg px-2 py-1 outline-none resize-y"
+        />
+      </div>
+    </div>
+  );
+
+  const SlotsBlock = (
+    <div className="bg-white rounded-xl border border-gray-200 overflow-y-auto flex-1 min-h-0">
+      {loading ? (
+        <div className="p-6 text-center text-sm text-gray-400">불러오는 중...</div>
+      ) : (
+        slots.map((slot, idx) => {
+          const cat = CATEGORIES.find((c) => c.id === slot.category);
+          const noteOpen = openNote === idx;
+          const hasNote = slot.note && slot.note.trim().length > 0;
+          return (
+            <div
+              key={idx}
+              className="border-b border-gray-100 last:border-b-0"
+              style={{ borderLeft: cat ? `3px solid ${cat.color}` : "3px solid transparent" }}
+            >
+              <div className="flex items-center gap-2 px-2 py-1">
+                <div className="w-11 text-xs text-gray-400 shrink-0">{slotLabel(idx)}</div>
+                <input
+                  value={slot.activity}
+                  onChange={(e) => updateSlot(idx, "activity", e.target.value)}
+                  placeholder="활동"
+                  className="flex-1 text-sm outline-none min-w-0 py-1"
+                />
+                <button
+                  onClick={() => setOpenNote(noteOpen ? null : idx)}
+                  className={`shrink-0 p-1 rounded ${hasNote ? "text-gray-700" : "text-gray-300"}`}
+                  title="메모"
+                >
+                  <StickyNote size={14} />
+                </button>
+                <select
+                  value={slot.category}
+                  onChange={(e) => updateSlot(idx, "category", e.target.value)}
+                  className="text-xs rounded px-1 py-1 border border-gray-200 shrink-0"
+                  style={{ color: cat ? cat.color : "#9CA3AF" }}
+                >
+                  <option value="">-</option>
+                  {CATEGORIES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {noteOpen && (
+                <div className="px-2 pb-2 pl-14">
+                  <textarea
+                    value={slot.note}
+                    onChange={(e) => updateSlot(idx, "note", e.target.value)}
+                    placeholder="메모"
+                    rows={3}
+                    className="w-full text-xs border border-gray-200 rounded-lg px-2 py-1 outline-none resize-y"
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
 
   return (
     <div className="h-screen flex flex-col bg-gray-50">
-      <div className="max-w-md w-full mx-auto px-3 pt-4 flex flex-col flex-1 min-h-0">
-        {/* ── 고정 영역 시작 ── */}
+      <div className="w-full max-w-md md:max-w-5xl mx-auto px-3 pt-4 flex flex-col flex-1 min-h-0">
+        {/* 헤더 */}
         <div className="flex items-center justify-between mb-3">
           <h1 className="text-lg font-bold text-gray-800">Time Tracker</h1>
           <div className="flex gap-1">
@@ -292,6 +510,7 @@ export default function TimeTracker({ userId }) {
           </div>
         </div>
 
+        {/* 날짜 네비 */}
         <div className="flex items-center justify-between bg-white rounded-xl border border-gray-200 px-3 py-2 mb-3">
           <button onClick={() => setCurrentDate((d) => addDays(d, -1))} className="p-1 text-gray-500">
             <ChevronLeft size={18} />
@@ -309,160 +528,28 @@ export default function TimeTracker({ userId }) {
             오늘로 이동
           </button>
         )}
-
         {saveError && (
           <div className="text-xs text-red-600 mb-2">저장에 실패했어요. 네트워크와 Supabase 설정을 확인해주세요.</div>
         )}
 
         {view === "day" ? (
-          <>
-            <div className="bg-white rounded-xl border border-gray-200 p-3 mb-3">
-              <div className="text-xs font-semibold text-gray-500 mb-2">
-                이번 주 목표 <span className="text-gray-400">({formatWeekRange(weekStart)})</span>
-              </div>
-              {weekGoals.map((g, i) => (
-                <input
-                  key={i}
-                  value={g}
-                  onChange={(e) => {
-                    const next = weekGoals.slice();
-                    next[i] = e.target.value;
-                    setWeekGoals(next);
-                  }}
-                  placeholder={`목표 ${["①", "②", "③"][i]}`}
-                  className="w-full text-sm border-b border-gray-100 py-1 mb-1 outline-none focus:border-gray-400"
-                />
-              ))}
+          // md 이상: 2단. 왼쪽 고정, 오른쪽 슬롯 스크롤. 모바일: 세로 한 줄.
+          <div className="flex flex-col md:flex-row md:gap-4 flex-1 min-h-0 overflow-y-auto md:overflow-hidden pb-3">
+            {/* 왼쪽 열 (모바일에선 위쪽) */}
+            <div className="md:w-1/2 md:overflow-y-auto md:min-h-0 space-y-3 mb-3 md:mb-0 shrink-0 md:shrink">
+              {GoalsBlock}
+              {HabitsBlock}
+              {SummaryBlock}
+              {/* 모바일에선 마무리 칸이 슬롯 아래로 가야 하므로 여기선 md 이상에서만 표시 */}
+              <div className="hidden md:block">{WrapUpBlock}</div>
             </div>
-
-            <div className="bg-white rounded-xl border border-gray-200 p-3 mb-3">
-              <div className="flex items-center justify-between mb-2">
-                <div className="text-xs font-semibold text-gray-500">오늘의 습관</div>
-                <div className="text-sm font-bold text-gray-800">
-                  달성도 {achievementPct}%
-                  <span className="text-gray-400 font-normal"> ({achievedCount}/{habits.length})</span>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2 mb-2">
-                {habits.map((h) => {
-                  const checked = !!habitChecks[h.id];
-                  return (
-                    <div
-                      key={h.id}
-                      className={`flex items-center gap-1 px-2 py-1 rounded-full text-xs border cursor-pointer ${
-                        checked ? "bg-gray-800 text-white border-gray-800" : "bg-gray-50 text-gray-600 border-gray-300"
-                      }`}
-                      onClick={() => toggleHabit(h.id)}
-                    >
-                      {h.name}
-                      <X
-                        size={12}
-                        className={checked ? "text-gray-300" : "text-gray-400"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeHabit(h.id);
-                        }}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex gap-1">
-                <input
-                  value={newHabitName}
-                  onChange={(e) => setNewHabitName(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && addHabit()}
-                  placeholder="습관 추가 (예: 운동)"
-                  className="flex-1 text-xs border border-gray-200 rounded-lg px-2 py-1 outline-none"
-                />
-                <button onClick={addHabit} className="bg-gray-800 text-white rounded-lg px-2">
-                  <Plus size={14} />
-                </button>
-              </div>
+            {/* 오른쪽 열 (슬롯) */}
+            <div className="md:w-1/2 flex flex-col min-h-0 flex-1">
+              {SlotsBlock}
+              {/* 모바일 전용: 슬롯 아래 마무리 칸 */}
+              <div className="md:hidden mt-3">{WrapUpBlock}</div>
             </div>
-
-            <div className="bg-white rounded-xl border border-gray-200 p-3 mb-3">
-              <div className="text-xs font-semibold text-gray-500 mb-2">
-                오늘 기록 {(trackedSlots * 0.5).toFixed(1)}시간 / 20시간
-              </div>
-              <div className="space-y-1">
-                {CATEGORIES.map((c) => {
-                  const min = dayCategoryMinutes[c.id];
-                  const pct = Math.min(100, (min / (SLOT_COUNT * 30)) * 100);
-                  return (
-                    <div key={c.id} className="flex items-center gap-2">
-                      <div className="w-16 text-xs text-gray-600 shrink-0">{c.id}</div>
-                      <div className="flex-1 bg-gray-100 rounded h-2 overflow-hidden">
-                        <div className="h-2" style={{ width: `${pct}%`, backgroundColor: c.color }} />
-                      </div>
-                      <div className="w-10 text-xs text-gray-500 text-right shrink-0">{(min / 60).toFixed(1)}h</div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-            {/* ── 고정 영역 끝 / 아래는 스크롤 ── */}
-
-            <div className="bg-white rounded-xl border border-gray-200 overflow-y-auto flex-1 min-h-0 mb-3">
-              {loading ? (
-                <div className="p-6 text-center text-sm text-gray-400">불러오는 중...</div>
-              ) : (
-                slots.map((slot, idx) => {
-                  const cat = CATEGORIES.find((c) => c.id === slot.category);
-                  const noteOpen = openNote === idx;
-                  const hasNote = slot.note && slot.note.trim().length > 0;
-                  return (
-                    <div
-                      key={idx}
-                      className="border-b border-gray-100 last:border-b-0"
-                      style={{ borderLeft: cat ? `3px solid ${cat.color}` : "3px solid transparent" }}
-                    >
-                      <div className="flex items-center gap-2 px-2 py-1">
-                        <div className="w-11 text-xs text-gray-400 shrink-0">{slotLabel(idx)}</div>
-                        <input
-                          value={slot.activity}
-                          onChange={(e) => updateSlot(idx, "activity", e.target.value)}
-                          placeholder="활동"
-                          className="flex-1 text-sm outline-none min-w-0 py-1"
-                        />
-                        <button
-                          onClick={() => setOpenNote(noteOpen ? null : idx)}
-                          className={`shrink-0 p-1 rounded ${hasNote ? "text-gray-700" : "text-gray-300"}`}
-                          title="메모"
-                        >
-                          <StickyNote size={14} />
-                        </button>
-                        <select
-                          value={slot.category}
-                          onChange={(e) => updateSlot(idx, "category", e.target.value)}
-                          className="text-xs rounded px-1 py-1 border border-gray-200 shrink-0"
-                          style={{ color: cat ? cat.color : "#9CA3AF" }}
-                        >
-                          <option value="">-</option>
-                          {CATEGORIES.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.id}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {noteOpen && (
-                        <div className="px-2 pb-2 pl-14">
-                          <textarea
-                            value={slot.note}
-                            onChange={(e) => updateSlot(idx, "note", e.target.value)}
-                            placeholder="메모"
-                            rows={3}
-                            className="w-full text-xs border border-gray-200 rounded-lg px-2 py-1 outline-none resize-y"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </>
+          </div>
         ) : (
           <div className="bg-white rounded-xl border border-gray-200 p-3 overflow-y-auto flex-1 min-h-0 mb-3">
             <div className="text-sm font-semibold text-gray-700 mb-3">{formatWeekRange(weekStart)} 주간 통계</div>

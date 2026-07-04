@@ -6,9 +6,20 @@ create table if not exists time_tracker_days (
   date date not null,
   slots jsonb not null default '[]',
   habit_checks jsonb not null default '{}',
+  satisfaction smallint,
+  review text,
+  feedback text,
+  application text,
   updated_at timestamptz default now(),
   primary key (user_id, date)
 );
+
+-- 기존 테이블에 하루 마무리 컬럼이 없을 경우 추가 (재실행 안전)
+alter table time_tracker_days
+  add column if not exists satisfaction smallint,
+  add column if not exists review text,
+  add column if not exists feedback text,
+  add column if not exists application text;
 
 create table if not exists time_tracker_weeks (
   user_id uuid references auth.users(id) on delete cascade,
