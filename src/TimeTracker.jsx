@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { ChevronLeft, ChevronRight, Plus, X, BarChart3, CalendarDays } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, X, BarChart3, CalendarDays, StickyNote } from "lucide-react";
 import { supabase } from "./supabaseClient";
 
 const CATEGORIES = [
@@ -11,27 +11,41 @@ const CATEGORIES = [
   { id: "시간누수", color: "#B23A2E" },
 ];
 
-const SLOT_COUNT = 48; // 30분 x 48 = 24시간
+// 04:00 ~ 23:30, 30분 단위 = 40칸
+const START_HOUR = 4;
+const SLOT_COUNT = 40;
 
 function pad(n) {
   return String(n).padStart(2, "0");
 }
 
+// 슬롯 인덱스(0~39) → "HH:MM" (04:00부터 시작)
 function slotLabel(i) {
-  const h = Math.floor(i / 2);
-  const m = i % 2 === 0 ? "00" : "30";
+  const totalMin = START_HOUR * 60 + i * 30;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60 === 0 ? "00" : "30";
   return `${pad(h)}:${m}`;
+}
+
+// ── 한국시간(KST, UTC+9) 고정 처리 ──
+// 기기 시간대와 무관하게 항상 KST 기준으로 "오늘"을 계산한다.
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+// 현재 시각을 KST 기준 Date로 반환 (내부 필드가 KST 벽시계값을 가리키도록 shift)
+function nowKST() {
+  const now = new Date();
+  return new Date(now.getTime() + now.getTimezoneOffset() * 60 * 1000 + KST_OFFSET_MS);
 }
 
 function toDateStr(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+// 주간 시작: 일요일 시작 ~ 토요일 끝
 function getWeekStart(d) {
   const dt = new Date(d);
-  const day = dt.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  dt.setDate(dt.getDate() + diff);
+  const day = dt.getDay(); // 0=일요일
+  dt.setDate(dt.getDate() - day);
   dt.setHours(0, 0, 0, 0);
   return dt;
 }
@@ -43,7 +57,7 @@ function addDays(d, n) {
 }
 
 function emptySlots() {
-  return Array.from({ length: SLOT_COUNT }, () => ({ activity: "", category: "" }));
+  return Array.from({ length: SLOT_COUNT }, () => ({ activity: "", category: "", note: "" }));
 }
 
 function formatWeekRange(weekStart) {
@@ -52,8 +66,10 @@ function formatWeekRange(weekStart) {
   return `${f(weekStart)} ~ ${f(end)}`;
 }
 
+const WEEKDAY_KR = ["일", "월", "화", "수", "목", "금", "토"];
+
 export default function TimeTracker({ userId }) {
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(nowKST());
   const [slots, setSlots] = useState(emptySlots());
   const [habitChecks, setHabitChecks] = useState({});
   const [habits, setHabits] = useState([]);
@@ -64,6 +80,7 @@ export default function TimeTracker({ userId }) {
   const [weekStats, setWeekStats] = useState(null);
   const [weekStatsLoading, setWeekStatsLoading] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  const [openNote, setOpenNote] = useState(null); // 펼쳐진 메모 슬롯 인덱스
 
   const dateStr = toDateStr(currentDate);
   const weekStart = getWeekStart(currentDate);
@@ -72,7 +89,6 @@ export default function TimeTracker({ userId }) {
   const loadedRef = useRef(false);
   const habitsLoadedRef = useRef(false);
 
-  // 습관 목록 로드 (사용자당 1행)
   useEffect(() => {
     (async () => {
       const { data, error } = await supabase
@@ -83,14 +99,13 @@ export default function TimeTracker({ userId }) {
       if (!error && data) setHabits(data.habits || []);
       habitsLoadedRef.current = true;
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
-  // 날짜 변경 시 하루 데이터 + 주간 목표 로드
   useEffect(() => {
     let active = true;
     setLoading(true);
     loadedRef.current = false;
+    setOpenNote(null);
     (async () => {
       const [dayRes, weekRes] = await Promise.all([
         supabase
@@ -107,7 +122,16 @@ export default function TimeTracker({ userId }) {
           .maybeSingle(),
       ]);
       if (!active) return;
-      setSlots(dayRes.data?.slots?.length === SLOT_COUNT ? dayRes.data.slots : emptySlots());
+      // 저장된 슬롯이 40칸이면 사용, 아니면 빈 슬롯(구버전 48칸 데이터는 앞부분만 잘려 무시됨)
+      let loadedSlots = emptySlots();
+      if (dayRes.data?.slots?.length === SLOT_COUNT) {
+        loadedSlots = dayRes.data.slots.map((s) => ({
+          activity: s.activity || "",
+          category: s.category || "",
+          note: s.note || "",
+        }));
+      }
+      setSlots(loadedSlots);
       setHabitChecks(dayRes.data?.habit_checks || {});
       setWeekGoals(Array.isArray(weekRes.data?.goals) ? weekRes.data.goals : ["", "", ""]);
       setLoading(false);
@@ -116,10 +140,8 @@ export default function TimeTracker({ userId }) {
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateStr, userId]);
 
-  // 하루 데이터 저장 (디바운스)
   const dayTimer = useRef(null);
   useEffect(() => {
     if (!loadedRef.current) return;
@@ -131,10 +153,8 @@ export default function TimeTracker({ userId }) {
       );
       setSaveError(!!error);
     }, 500);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slots, habitChecks]);
 
-  // 주간 목표 저장
   const weekTimer = useRef(null);
   useEffect(() => {
     if (!loadedRef.current) return;
@@ -146,10 +166,8 @@ export default function TimeTracker({ userId }) {
       );
       setSaveError(!!error);
     }, 500);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weekGoals]);
 
-  // 습관 목록 저장
   const habitsTimer = useRef(null);
   useEffect(() => {
     if (!habitsLoadedRef.current) return;
@@ -160,7 +178,6 @@ export default function TimeTracker({ userId }) {
         .upsert({ user_id: userId, habits }, { onConflict: "user_id" });
       setSaveError(!!error);
     }, 500);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [habits]);
 
   const updateSlot = (idx, field, value) => {
@@ -243,16 +260,18 @@ export default function TimeTracker({ userId }) {
 
   useEffect(() => {
     if (view === "week") loadWeekStats();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, weekStartStr]);
 
   const maxCatMinutes = weekStats ? Math.max(1, ...Object.values(weekStats.totals)) : 1;
 
+  const todayStr = toDateStr(nowKST());
+
   return (
-    <div className="min-h-screen bg-gray-50 pb-10">
-      <div className="max-w-md mx-auto px-3 pt-4">
+    <div className="h-screen flex flex-col bg-gray-50">
+      <div className="max-w-md w-full mx-auto px-3 pt-4 flex flex-col flex-1 min-h-0">
+        {/* ── 고정 영역 시작 ── */}
         <div className="flex items-center justify-between mb-3">
-          <h1 className="text-lg font-bold text-gray-800">타임트래커</h1>
+          <h1 className="text-lg font-bold text-gray-800">Time Tracker</h1>
           <div className="flex gap-1">
             <button
               onClick={() => setView("day")}
@@ -279,14 +298,14 @@ export default function TimeTracker({ userId }) {
           </button>
           <div className="flex items-center gap-2 text-sm font-medium text-gray-800">
             <CalendarDays size={14} className="text-gray-400" />
-            {dateStr} ({["일", "월", "화", "수", "목", "금", "토"][currentDate.getDay()]})
+            {dateStr} ({WEEKDAY_KR[currentDate.getDay()]})
           </div>
           <button onClick={() => setCurrentDate((d) => addDays(d, 1))} className="p-1 text-gray-500">
             <ChevronRight size={18} />
           </button>
         </div>
-        {dateStr !== toDateStr(new Date()) && (
-          <button onClick={() => setCurrentDate(new Date())} className="text-xs text-blue-600 mb-3 underline">
+        {dateStr !== todayStr && (
+          <button onClick={() => setCurrentDate(nowKST())} className="text-xs text-blue-600 mb-3 underline self-start">
             오늘로 이동
           </button>
         )}
@@ -364,12 +383,12 @@ export default function TimeTracker({ userId }) {
 
             <div className="bg-white rounded-xl border border-gray-200 p-3 mb-3">
               <div className="text-xs font-semibold text-gray-500 mb-2">
-                오늘 기록 {(trackedSlots * 0.5).toFixed(1)}시간 / 24시간
+                오늘 기록 {(trackedSlots * 0.5).toFixed(1)}시간 / 20시간
               </div>
               <div className="space-y-1">
                 {CATEGORIES.map((c) => {
                   const min = dayCategoryMinutes[c.id];
-                  const pct = Math.min(100, (min / (24 * 60)) * 100);
+                  const pct = Math.min(100, (min / (SLOT_COUNT * 30)) * 100);
                   return (
                     <div key={c.id} className="flex items-center gap-2">
                       <div className="w-16 text-xs text-gray-600 shrink-0">{c.id}</div>
@@ -382,39 +401,62 @@ export default function TimeTracker({ userId }) {
                 })}
               </div>
             </div>
+            {/* ── 고정 영역 끝 / 아래는 스크롤 ── */}
 
-            <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+            <div className="bg-white rounded-xl border border-gray-200 overflow-y-auto flex-1 min-h-0 mb-3">
               {loading ? (
                 <div className="p-6 text-center text-sm text-gray-400">불러오는 중...</div>
               ) : (
                 slots.map((slot, idx) => {
                   const cat = CATEGORIES.find((c) => c.id === slot.category);
+                  const noteOpen = openNote === idx;
+                  const hasNote = slot.note && slot.note.trim().length > 0;
                   return (
                     <div
                       key={idx}
-                      className="flex items-center gap-2 px-2 py-1 border-b border-gray-100 last:border-b-0"
+                      className="border-b border-gray-100 last:border-b-0"
                       style={{ borderLeft: cat ? `3px solid ${cat.color}` : "3px solid transparent" }}
                     >
-                      <div className="w-11 text-xs text-gray-400 shrink-0">{slotLabel(idx)}</div>
-                      <input
-                        value={slot.activity}
-                        onChange={(e) => updateSlot(idx, "activity", e.target.value)}
-                        placeholder="활동"
-                        className="flex-1 text-sm outline-none min-w-0 py-1"
-                      />
-                      <select
-                        value={slot.category}
-                        onChange={(e) => updateSlot(idx, "category", e.target.value)}
-                        className="text-xs rounded px-1 py-1 border border-gray-200 shrink-0"
-                        style={{ color: cat ? cat.color : "#9CA3AF" }}
-                      >
-                        <option value="">-</option>
-                        {CATEGORIES.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.id}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-2 px-2 py-1">
+                        <div className="w-11 text-xs text-gray-400 shrink-0">{slotLabel(idx)}</div>
+                        <input
+                          value={slot.activity}
+                          onChange={(e) => updateSlot(idx, "activity", e.target.value)}
+                          placeholder="활동"
+                          className="flex-1 text-sm outline-none min-w-0 py-1"
+                        />
+                        <button
+                          onClick={() => setOpenNote(noteOpen ? null : idx)}
+                          className={`shrink-0 p-1 rounded ${hasNote ? "text-gray-700" : "text-gray-300"}`}
+                          title="메모"
+                        >
+                          <StickyNote size={14} />
+                        </button>
+                        <select
+                          value={slot.category}
+                          onChange={(e) => updateSlot(idx, "category", e.target.value)}
+                          className="text-xs rounded px-1 py-1 border border-gray-200 shrink-0"
+                          style={{ color: cat ? cat.color : "#9CA3AF" }}
+                        >
+                          <option value="">-</option>
+                          {CATEGORIES.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.id}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {noteOpen && (
+                        <div className="px-2 pb-2 pl-14">
+                          <textarea
+                            value={slot.note}
+                            onChange={(e) => updateSlot(idx, "note", e.target.value)}
+                            placeholder="메모"
+                            rows={3}
+                            className="w-full text-xs border border-gray-200 rounded-lg px-2 py-1 outline-none resize-y"
+                          />
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -422,14 +464,14 @@ export default function TimeTracker({ userId }) {
             </div>
           </>
         ) : (
-          <div className="bg-white rounded-xl border border-gray-200 p-3">
+          <div className="bg-white rounded-xl border border-gray-200 p-3 overflow-y-auto flex-1 min-h-0 mb-3">
             <div className="text-sm font-semibold text-gray-700 mb-3">{formatWeekRange(weekStart)} 주간 통계</div>
             {weekStatsLoading || !weekStats ? (
               <div className="text-center text-sm text-gray-400 py-6">불러오는 중...</div>
             ) : (
               <>
                 <div className="text-xs text-gray-500 mb-3">
-                  이번 주 기록된 시간: {(weekStats.totalTrackedMinutes / 60).toFixed(1)}h / 168h
+                  이번 주 기록된 시간: {(weekStats.totalTrackedMinutes / 60).toFixed(1)}h
                   {weekStats.avgAchievement !== null && <span> · 평균 습관 달성도 {weekStats.avgAchievement}%</span>}
                 </div>
                 <div className="space-y-2">
