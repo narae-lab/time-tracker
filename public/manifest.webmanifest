@@ -1,0 +1,24 @@
+{
+  "name": "Time Tracker",
+  "short_name": "Time Tracker",
+  "description": "30분 단위 시간 기록 · 습관 · 하루 마무리",
+  "start_url": "/time-tracker/",
+  "scope": "/time-tracker/",
+  "display": "standalone",
+  "background_color": "#f9fafb",
+  "theme_color": "#1f2937",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
