@@ -423,7 +423,7 @@ export default function TimeTracker({ userId }) {
   );
 
   const SlotsBlock = (
-    <div className="bg-white rounded-xl border border-gray-200 overflow-y-auto flex-1 min-h-0">
+    <div className="bg-white rounded-xl border border-gray-200 md:overflow-y-auto md:flex-1 md:min-h-0">
       {loading ? (
         <div className="p-6 text-center text-sm text-gray-400">불러오는 중...</div>
       ) : (
@@ -485,8 +485,8 @@ export default function TimeTracker({ userId }) {
   );
 
   return (
-    <div className="h-screen flex flex-col bg-gray-50">
-      <div className="w-full max-w-md md:max-w-5xl mx-auto px-3 pt-4 flex flex-col flex-1 min-h-0">
+    <div className="min-h-screen md:h-screen flex flex-col bg-gray-50">
+      <div className="w-full max-w-md md:max-w-5xl mx-auto px-3 pt-4 flex flex-col flex-1 md:min-h-0">
         {/* 헤더 */}
         <div className="flex items-center justify-between mb-3">
           <h1 className="text-lg font-bold text-gray-800">Time Tracker</h1>
@@ -534,7 +534,7 @@ export default function TimeTracker({ userId }) {
 
         {view === "day" ? (
           // md 이상: 2단. 왼쪽 고정, 오른쪽 슬롯 스크롤. 모바일: 세로 한 줄.
-          <div className="flex flex-col md:flex-row md:gap-4 flex-1 min-h-0 overflow-y-auto md:overflow-hidden pb-3">
+          <div className="flex flex-col md:flex-row md:gap-4 md:flex-1 md:min-h-0 md:overflow-hidden pb-3">
             {/* 왼쪽 열 (모바일에선 위쪽) */}
             <div className="md:w-1/2 md:overflow-y-auto md:min-h-0 space-y-3 mb-3 md:mb-0 shrink-0 md:shrink">
               {GoalsBlock}
@@ -544,7 +544,7 @@ export default function TimeTracker({ userId }) {
               <div className="hidden md:block">{WrapUpBlock}</div>
             </div>
             {/* 오른쪽 열 (슬롯) */}
-            <div className="md:w-1/2 flex flex-col min-h-0 flex-1">
+            <div className="md:w-1/2 flex flex-col md:min-h-0 md:flex-1">
               {SlotsBlock}
               {/* 모바일 전용: 슬롯 아래 마무리 칸 */}
               <div className="md:hidden mt-3">{WrapUpBlock}</div>
